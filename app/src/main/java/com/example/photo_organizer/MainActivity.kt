@@ -1,6 +1,7 @@
 package com.example.photo_organizer
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.ImageDecoder
@@ -34,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -41,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -136,7 +139,16 @@ class MainActivity : ComponentActivity() {
             withContext(Dispatchers.IO) {
                 database.classify(photo, status)
             }
-            loadPhotos(
+            val updatedPhotos = uiState.photos.map {
+                if (it.uri == photo.uri) it.copy(status = status) else it
+            }
+            val nextPhoto = updatedPhotos.nextUnclassifiedPhotoAfter(photo)
+
+            uiState = uiState.copy(
+                loading = false,
+                photos = updatedPhotos,
+                currentPhoto = nextPhoto,
+                message = if (nextPhoto == null) "未分類の画像はありません。" else null,
                 snackbarEvent = SnackbarEvent(
                     message = "${status.label}にしました",
                     showUndoAction = true,
@@ -158,7 +170,19 @@ class MainActivity : ComponentActivity() {
                     )
                 )
             } else {
-                loadPhotos(action.photoUri)
+                val updatedPhotos = uiState.photos.map {
+                    if (it.uri.toString() == action.photoUri) {
+                        it.copy(status = action.previousStatus)
+                    } else {
+                        it
+                    }
+                }
+                uiState = uiState.copy(
+                    loading = false,
+                    photos = updatedPhotos,
+                    currentPhoto = updatedPhotos.firstOrNull { it.uri.toString() == action.photoUri },
+                    message = null,
+                )
             }
         }
     }
@@ -177,7 +201,7 @@ class MainActivity : ComponentActivity() {
             }
             val currentPhoto = preferredUri
                 ?.let { uri -> photos.firstOrNull { it.uri.toString() == uri } }
-                ?: photos.firstOrNull { it.status == PhotoStatus.UNCLASSIFIED }
+                ?: photos.nextUnclassifiedPhoto()
 
             uiState = uiState.copy(
                 loading = false,
@@ -218,6 +242,11 @@ fun PhotoOrganizerScreen(
     onUndo: () -> Unit,
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
+    val imageCache = remember { mutableStateMapOf<String, ImageBitmap>() }
+    val nextPhoto = remember(state.photos, state.currentPhoto) {
+        state.photos.nextUnclassifiedPhotoAfter(state.currentPhoto)
+    }
 
     LaunchedEffect(state.snackbarEvent?.id) {
         val event = state.snackbarEvent ?: return@LaunchedEffect
@@ -228,6 +257,22 @@ fun PhotoOrganizerScreen(
         )
         if (event.showUndoAction && result == SnackbarResult.ActionPerformed) {
             onUndo()
+        }
+    }
+
+    LaunchedEffect(state.currentPhoto?.uri, nextPhoto?.uri) {
+        val keepKeys = listOfNotNull(
+            state.currentPhoto?.uri?.toString(),
+            nextPhoto?.uri?.toString(),
+        ).toSet()
+        imageCache.keys.toList().forEach { key ->
+            if (key !in keepKeys) imageCache.remove(key)
+        }
+
+        val photoToPreload = nextPhoto ?: return@LaunchedEffect
+        val key = photoToPreload.uri.toString()
+        if (imageCache[key] == null) {
+            decodeImageBitmap(context, photoToPreload.uri)?.let { imageCache[key] = it }
         }
     }
 
@@ -244,6 +289,7 @@ fun PhotoOrganizerScreen(
                 !state.hasPermission -> PermissionView(onRequestPermission, onOpenAppSettings)
                 state.currentPhoto != null -> PhotoClassifier(
                     photo = state.currentPhoto,
+                    imageCache = imageCache,
                     onClassify = onClassify,
                     onUndo = onUndo,
                 )
@@ -304,6 +350,7 @@ private fun EmptyView(message: String, onUndo: () -> Unit) {
 @Composable
 private fun PhotoClassifier(
     photo: PhotoItem,
+    imageCache: MutableMap<String, ImageBitmap>,
     onClassify: (PhotoStatus) -> Unit,
     onUndo: () -> Unit,
 ) {
@@ -330,7 +377,7 @@ private fun PhotoClassifier(
             },
         contentAlignment = Alignment.Center,
     ) {
-        PhotoImage(photo = photo)
+        PhotoImage(photo = photo, imageCache = imageCache)
         if (swipePreview != null) {
             SwipeLabel(preview = swipePreview)
         }
@@ -426,18 +473,29 @@ private val PhotoStatus.label: String
 private const val SWIPE_THRESHOLD = 120f
 
 @Composable
-private fun PhotoImage(photo: PhotoItem) {
+private fun PhotoImage(
+    photo: PhotoItem,
+    imageCache: MutableMap<String, ImageBitmap>,
+) {
     val context = LocalContext.current
-    var imageState by remember(photo.uri) { mutableStateOf<ImageLoadState>(ImageLoadState.Loading) }
+    val cachedImage = imageCache[photo.uri.toString()]
+    var imageState by remember(photo.uri) {
+        mutableStateOf<ImageLoadState>(
+            cachedImage?.let { ImageLoadState.Loaded(it) } ?: ImageLoadState.Loading
+        )
+    }
 
-    LaunchedEffect(photo.uri) {
-        imageState = ImageLoadState.Loading
-        imageState = withContext(Dispatchers.IO) {
-            try {
-                val source = ImageDecoder.createSource(context.contentResolver, photo.uri)
-                ImageLoadState.Loaded(ImageDecoder.decodeBitmap(source).asImageBitmap())
-            } catch (exception: Exception) {
+    LaunchedEffect(photo.uri, cachedImage) {
+        if (cachedImage != null) {
+            imageState = ImageLoadState.Loaded(cachedImage)
+        } else {
+            imageState = ImageLoadState.Loading
+            val decodedImage = decodeImageBitmap(context, photo.uri)
+            imageState = if (decodedImage == null) {
                 ImageLoadState.Error
+            } else {
+                imageCache[photo.uri.toString()] = decodedImage
+                ImageLoadState.Loaded(decodedImage)
             }
         }
     }
@@ -460,7 +518,32 @@ private fun PhotoImage(photo: PhotoItem) {
 private sealed interface ImageLoadState {
     data object Loading : ImageLoadState
     data object Error : ImageLoadState
-    data class Loaded(val bitmap: androidx.compose.ui.graphics.ImageBitmap) : ImageLoadState
+    data class Loaded(val bitmap: ImageBitmap) : ImageLoadState
+}
+
+private suspend fun decodeImageBitmap(context: Context, uri: Uri): ImageBitmap? {
+    return withContext(Dispatchers.IO) {
+        try {
+            val source = ImageDecoder.createSource(context.contentResolver, uri)
+            ImageDecoder.decodeBitmap(source).asImageBitmap()
+        } catch (exception: Exception) {
+            null
+        }
+    }
+}
+
+private fun List<PhotoItem>.nextUnclassifiedPhoto(): PhotoItem? {
+    return firstOrNull { it.status == PhotoStatus.UNCLASSIFIED }
+}
+
+private fun List<PhotoItem>.nextUnclassifiedPhotoAfter(currentPhoto: PhotoItem?): PhotoItem? {
+    if (currentPhoto == null) return nextUnclassifiedPhoto()
+    val currentIndex = indexOfFirst { it.uri == currentPhoto.uri }
+    val afterCurrent = drop(currentIndex + 1)
+        .firstOrNull { it.status == PhotoStatus.UNCLASSIFIED }
+    return afterCurrent ?: firstOrNull {
+        it.uri != currentPhoto.uri && it.status == PhotoStatus.UNCLASSIFIED
+    }
 }
 
 @Preview(showBackground = true)
