@@ -17,18 +17,18 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -45,7 +45,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -91,7 +90,6 @@ class MainActivity : ComponentActivity() {
                     onOpenAppSettings = { openAppSettings() },
                     onClassify = { classifyCurrent(it) },
                     onUndo = { undoLastAction() },
-                    onRefresh = { loadPhotos() },
                 )
             }
         }
@@ -132,7 +130,43 @@ class MainActivity : ComponentActivity() {
         startActivity(intent)
     }
 
-    private fun loadPhotos(preferredUri: String? = null) {
+    private fun classifyCurrent(status: PhotoStatus) {
+        val photo = uiState.currentPhoto ?: return
+        lifecycleScope.launch {
+            withContext(Dispatchers.IO) {
+                database.classify(photo, status)
+            }
+            loadPhotos(
+                snackbarEvent = SnackbarEvent(
+                    message = "${status.label}にしました",
+                    showUndoAction = true,
+                )
+            )
+        }
+    }
+
+    private fun undoLastAction() {
+        lifecycleScope.launch {
+            val action = withContext(Dispatchers.IO) {
+                database.undoLastAction()
+            }
+            if (action == null) {
+                uiState = uiState.copy(
+                    snackbarEvent = SnackbarEvent(
+                        message = "取り消せる操作がありません。",
+                        showUndoAction = false,
+                    )
+                )
+            } else {
+                loadPhotos(action.photoUri)
+            }
+        }
+    }
+
+    private fun loadPhotos(
+        preferredUri: String? = null,
+        snackbarEvent: SnackbarEvent? = null,
+    ) {
         uiState = uiState.copy(loading = true, message = null)
         lifecycleScope.launch {
             val photos = withContext(Dispatchers.IO) {
@@ -153,31 +187,9 @@ class MainActivity : ComponentActivity() {
                     photos.isEmpty() -> "対象フォルダに画像がありません。"
                     currentPhoto == null -> "未分類の画像はありません。"
                     else -> null
-                }
+                },
+                snackbarEvent = snackbarEvent ?: uiState.snackbarEvent,
             )
-        }
-    }
-
-    private fun classifyCurrent(status: PhotoStatus) {
-        val photo = uiState.currentPhoto ?: return
-        lifecycleScope.launch {
-            withContext(Dispatchers.IO) {
-                database.classify(photo, status)
-            }
-            loadPhotos()
-        }
-    }
-
-    private fun undoLastAction() {
-        lifecycleScope.launch {
-            val action = withContext(Dispatchers.IO) {
-                database.undoLastAction()
-            }
-            if (action == null) {
-                uiState = uiState.copy(message = "取り消せる操作がありません。")
-            } else {
-                loadPhotos(action.photoUri)
-            }
         }
     }
 }
@@ -188,6 +200,13 @@ data class OrganizerUiState(
     val photos: List<PhotoItem> = emptyList(),
     val currentPhoto: PhotoItem? = null,
     val message: String? = null,
+    val snackbarEvent: SnackbarEvent? = null,
+)
+
+data class SnackbarEvent(
+    val id: Long = System.nanoTime(),
+    val message: String,
+    val showUndoAction: Boolean,
 )
 
 @Composable
@@ -197,22 +216,27 @@ fun PhotoOrganizerScreen(
     onOpenAppSettings: () -> Unit,
     onClassify: (PhotoStatus) -> Unit,
     onUndo: () -> Unit,
-    onRefresh: () -> Unit,
 ) {
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(state.snackbarEvent?.id) {
+        val event = state.snackbarEvent ?: return@LaunchedEffect
+        val result = snackbarHostState.showSnackbar(
+            message = event.message,
+            actionLabel = if (event.showUndoAction) "取り消す" else null,
+            duration = SnackbarDuration.Short,
+        )
+        if (event.showUndoAction && result == SnackbarResult.ActionPerformed) {
+            onUndo()
+        }
+    }
+
     Scaffold(
         modifier = Modifier.fillMaxSize(),
-        topBar = {
-            Header(
-                totalCount = state.photos.size,
-                remainingCount = state.photos.count { it.status == PhotoStatus.UNCLASSIFIED },
-                onRefresh = onRefresh,
-            )
-        }
-    ) { innerPadding ->
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+    ) { _ ->
         Surface(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
+            modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.background
         ) {
             when {
@@ -220,44 +244,11 @@ fun PhotoOrganizerScreen(
                 !state.hasPermission -> PermissionView(onRequestPermission, onOpenAppSettings)
                 state.currentPhoto != null -> PhotoClassifier(
                     photo = state.currentPhoto,
-                    message = state.message,
                     onClassify = onClassify,
                     onUndo = onUndo,
                 )
                 else -> EmptyView(state.message ?: "表示できる画像がありません。", onUndo)
             }
-        }
-    }
-}
-
-@Composable
-private fun Header(
-    totalCount: Int,
-    remainingCount: Int,
-    onRefresh: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column {
-            Text(
-                text = "Photo Organizer",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                text = "未分類 $remainingCount / 全体 $totalCount",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Button(onClick = onRefresh) {
-            Text("更新")
         }
     }
 }
@@ -313,73 +304,61 @@ private fun EmptyView(message: String, onUndo: () -> Unit) {
 @Composable
 private fun PhotoClassifier(
     photo: PhotoItem,
-    message: String?,
     onClassify: (PhotoStatus) -> Unit,
     onUndo: () -> Unit,
 ) {
     var dragTotal by remember(photo.uri) { mutableStateOf(Offset.Zero) }
+    val swipePreview = remember(dragTotal) { dragTotal.toSwipePreview() }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+            .background(Color.Black)
+            .pointerInput(photo.uri) {
+                detectDragGestures(
+                    onDragStart = { dragTotal = Offset.Zero },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        dragTotal += dragAmount
+                    },
+                    onDragEnd = {
+                        handleSwipe(dragTotal, onClassify, onUndo)
+                        dragTotal = Offset.Zero
+                    },
+                    onDragCancel = { dragTotal = Offset.Zero },
+                )
+            },
+        contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .background(Color.Black)
-                .pointerInput(photo.uri) {
-                    detectDragGestures(
-                        onDragStart = { dragTotal = Offset.Zero },
-                        onDrag = { change, dragAmount ->
-                            change.consume()
-                            dragTotal += dragAmount
-                        },
-                        onDragEnd = {
-                            handleSwipe(dragTotal, onClassify, onUndo)
-                            dragTotal = Offset.Zero
-                        },
-                        onDragCancel = { dragTotal = Offset.Zero },
-                    )
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            PhotoImage(photo = photo)
+        PhotoImage(photo = photo)
+        if (swipePreview != null) {
+            SwipeLabel(preview = swipePreview)
         }
+    }
+}
 
-        Spacer(modifier = Modifier.height(12.dp))
+@Composable
+private fun SwipeLabel(preview: SwipePreview) {
+    val background = if (preview.isReady) {
+        preview.readyColor.copy(alpha = 0.82f)
+    } else {
+        Color.Black.copy(alpha = 0.48f)
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(background.copy(alpha = if (preview.isReady) 0.24f else 0.12f)),
+        contentAlignment = Alignment.Center,
+    ) {
         Text(
-            text = photo.fileName,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium,
+            text = preview.label,
+            modifier = Modifier
+                .background(background)
+                .padding(horizontal = 24.dp, vertical = 14.dp),
+            color = Color.White,
+            style = MaterialTheme.typography.headlineMedium,
         )
-        if (message != null) {
-            Text(
-                text = message,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Spacer(modifier = Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.Center) {
-            Button(onClick = { onClassify(PhotoStatus.VIEWED) }) {
-                Text("閲覧済み")
-            }
-            Spacer(modifier = Modifier.width(8.dp))
-            Button(onClick = { onClassify(PhotoStatus.DELETE) }) {
-                Text("削除候補")
-            }
-            Spacer(modifier = Modifier.width(8.dp))
-            Button(onClick = { onClassify(PhotoStatus.FAVORITE) }) {
-                Text("お気に入り")
-            }
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-        Button(onClick = onUndo) {
-            Text("一つ前を取り消す")
-        }
     }
 }
 
@@ -388,22 +367,63 @@ private fun handleSwipe(
     onClassify: (PhotoStatus) -> Unit,
     onUndo: () -> Unit,
 ) {
-    val threshold = 120f
-    val horizontal = dragTotal.x
-    val vertical = dragTotal.y
+    val preview = dragTotal.toSwipePreview()
+    if (preview?.isReady != true) return
 
-    if (kotlin.math.abs(horizontal) > kotlin.math.abs(vertical)) {
-        when {
-            horizontal > threshold -> onUndo()
-            horizontal < -threshold -> onClassify(PhotoStatus.VIEWED)
-        }
-    } else {
-        when {
-            vertical < -threshold -> onClassify(PhotoStatus.FAVORITE)
-            vertical > threshold -> onClassify(PhotoStatus.DELETE)
-        }
+    when (preview.action) {
+        SwipeAction.FAVORITE -> onClassify(PhotoStatus.FAVORITE)
+        SwipeAction.DELETE -> onClassify(PhotoStatus.DELETE)
+        SwipeAction.VIEWED -> onClassify(PhotoStatus.VIEWED)
+        SwipeAction.UNDO -> onUndo()
     }
 }
+
+private fun Offset.toSwipePreview(): SwipePreview? {
+    val horizontal = x
+    val vertical = y
+    val distance = maxOf(kotlin.math.abs(horizontal), kotlin.math.abs(vertical))
+    if (distance < 24f) return null
+
+    val action = if (kotlin.math.abs(horizontal) > kotlin.math.abs(vertical)) {
+        if (horizontal > 0) SwipeAction.UNDO else SwipeAction.VIEWED
+    } else {
+        if (vertical < 0) SwipeAction.FAVORITE else SwipeAction.DELETE
+    }
+
+    return SwipePreview(
+        action = action,
+        label = action.label,
+        isReady = distance >= SWIPE_THRESHOLD,
+        readyColor = action.readyColor,
+    )
+}
+
+private enum class SwipeAction(
+    val label: String,
+    val readyColor: Color,
+) {
+    FAVORITE("FAVORITE", Color(0xFF2E7D32)),
+    DELETE("DELETE", Color(0xFFC62828)),
+    VIEWED("VIEWED", Color(0xFF1565C0)),
+    UNDO("UNDO", Color(0xFF6A1B9A)),
+}
+
+private data class SwipePreview(
+    val action: SwipeAction,
+    val label: String,
+    val isReady: Boolean,
+    val readyColor: Color,
+)
+
+private val PhotoStatus.label: String
+    get() = when (this) {
+        PhotoStatus.UNCLASSIFIED -> "未分類"
+        PhotoStatus.FAVORITE -> "FAVORITE"
+        PhotoStatus.DELETE -> "DELETE"
+        PhotoStatus.VIEWED -> "VIEWED"
+    }
+
+private const val SWIPE_THRESHOLD = 120f
 
 @Composable
 private fun PhotoImage(photo: PhotoItem) {
@@ -459,7 +479,6 @@ fun PhotoOrganizerPreview() {
             onOpenAppSettings = {},
             onClassify = {},
             onUndo = {},
-            onRefresh = {},
         )
     }
 }
