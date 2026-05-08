@@ -8,6 +8,7 @@ import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -62,6 +63,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var mediaStore: PhotoMediaStore
 
     private var uiState by mutableStateOf(OrganizerUiState())
+    private var pendingDeleteUris: List<String> = emptyList()
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -70,12 +72,40 @@ class MainActivity : ComponentActivity() {
             grants[Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED] == true
         uiState = uiState.copy(hasPermission = granted)
         if (granted) {
-            loadPhotos()
+            initializePhotos()
         } else {
             uiState = uiState.copy(
                 loading = false,
                 message = "画像の読み取り権限が必要です。"
             )
+        }
+    }
+
+    private val deleteRequestLauncher = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        val uris = pendingDeleteUris
+        pendingDeleteUris = emptyList()
+
+        lifecycleScope.launch {
+            if (result.resultCode == RESULT_OK) {
+                withContext(Dispatchers.IO) {
+                    database.deletePhotosByUris(uris)
+                }
+                loadPhotos(
+                    snackbarEvent = SnackbarEvent(
+                        message = "削除候補を削除しました",
+                        showUndoAction = false,
+                    )
+                )
+            } else {
+                loadPhotos(
+                    snackbarEvent = SnackbarEvent(
+                        message = "削除はキャンセルされました",
+                        showUndoAction = false,
+                    )
+                )
+            }
         }
     }
 
@@ -99,7 +129,7 @@ class MainActivity : ComponentActivity() {
 
         if (hasImagePermission()) {
             uiState = uiState.copy(hasPermission = true)
-            loadPhotos()
+            initializePhotos()
         } else {
             uiState = uiState.copy(hasPermission = false, loading = false)
             requestImagePermission()
@@ -131,6 +161,35 @@ class MainActivity : ComponentActivity() {
             Uri.fromParts("package", packageName, null)
         )
         startActivity(intent)
+    }
+
+    private fun initializePhotos() {
+        uiState = uiState.copy(loading = true, message = null)
+        lifecycleScope.launch {
+            val deleteCandidates = withContext(Dispatchers.IO) {
+                database.listPhotos()
+                    .filter { it.status == PhotoStatus.DELETE }
+                    .map { it.uri.toString() }
+            }
+
+            if (deleteCandidates.isEmpty()) {
+                loadPhotos()
+            } else {
+                requestDeleteCandidates(deleteCandidates)
+            }
+        }
+    }
+
+    private fun requestDeleteCandidates(uris: List<String>) {
+        val parsedUris = uris.map(Uri::parse)
+        val deleteRequest = android.provider.MediaStore.createDeleteRequest(
+            contentResolver,
+            parsedUris
+        )
+        pendingDeleteUris = uris
+        deleteRequestLauncher.launch(
+            IntentSenderRequest.Builder(deleteRequest.intentSender).build()
+        )
     }
 
     private fun classifyCurrent(status: PhotoStatus) {

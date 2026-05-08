@@ -107,6 +107,18 @@ class PhotoDatabaseHelper(context: Context) :
     }
 
     @Synchronized
+    fun deletePhotosByUris(uris: Collection<String>) {
+        if (uris.isEmpty()) return
+
+        writableDatabase.useTransaction {
+            uris.forEach { uri ->
+                delete("photo_actions", "photo_uri = ?", arrayOf(uri))
+                delete("photos", "uri = ?", arrayOf(uri))
+            }
+        }
+    }
+
+    @Synchronized
     fun classify(photo: PhotoItem, newStatus: PhotoStatus) {
         if (photo.status == newStatus) return
 
