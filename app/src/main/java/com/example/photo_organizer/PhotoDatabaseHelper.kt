@@ -23,6 +23,7 @@ class PhotoDatabaseHelper(context: Context) :
                 size INTEGER NOT NULL,
                 last_modified INTEGER NOT NULL,
                 status TEXT NOT NULL,
+                classified_at INTEGER,
                 updated_at INTEGER NOT NULL
             )
             """.trimIndent()
@@ -34,6 +35,8 @@ class PhotoDatabaseHelper(context: Context) :
                 photo_uri TEXT NOT NULL,
                 previous_status TEXT NOT NULL,
                 new_status TEXT NOT NULL,
+                previous_classified_at INTEGER,
+                new_classified_at INTEGER,
                 created_at INTEGER NOT NULL,
                 undone INTEGER NOT NULL DEFAULT 0,
                 FOREIGN KEY(photo_uri) REFERENCES photos(uri)
@@ -41,6 +44,7 @@ class PhotoDatabaseHelper(context: Context) :
             """.trimIndent()
         )
         db.execSQL("CREATE INDEX idx_photos_status ON photos(status)")
+        db.execSQL("CREATE INDEX idx_photos_classified_at ON photos(classified_at)")
         db.execSQL("CREATE INDEX idx_photo_actions_undone_id ON photo_actions(undone, id)")
     }
 
@@ -61,6 +65,7 @@ class PhotoDatabaseHelper(context: Context) :
                     put("size", photo.size)
                     put("last_modified", photo.lastModified)
                     put("status", PhotoStatus.UNCLASSIFIED.name)
+                    putNull("classified_at")
                     put("updated_at", now)
                 }
                 insertWithOnConflict("photos", null, values, SQLiteDatabase.CONFLICT_IGNORE)
@@ -80,7 +85,7 @@ class PhotoDatabaseHelper(context: Context) :
         val result = mutableListOf<PhotoItem>()
         readableDatabase.query(
             "photos",
-            arrayOf("uri", "file_name", "size", "last_modified", "status"),
+            arrayOf("uri", "file_name", "size", "last_modified", "status", "classified_at"),
             null,
             null,
             null,
@@ -92,6 +97,7 @@ class PhotoDatabaseHelper(context: Context) :
             val sizeIndex = cursor.getColumnIndexOrThrow("size")
             val lastModifiedIndex = cursor.getColumnIndexOrThrow("last_modified")
             val statusIndex = cursor.getColumnIndexOrThrow("status")
+            val classifiedAtIndex = cursor.getColumnIndexOrThrow("classified_at")
 
             while (cursor.moveToNext()) {
                 result += PhotoItem(
@@ -100,6 +106,7 @@ class PhotoDatabaseHelper(context: Context) :
                     size = cursor.getLong(sizeIndex),
                     lastModified = cursor.getLong(lastModifiedIndex),
                     status = PhotoStatus.valueOf(cursor.getString(statusIndex)),
+                    classifiedAt = cursor.getNullableLong(classifiedAtIndex),
                 )
             }
         }
@@ -119,14 +126,15 @@ class PhotoDatabaseHelper(context: Context) :
     }
 
     @Synchronized
-    fun classify(photo: PhotoItem, newStatus: PhotoStatus) {
+    fun classify(photo: PhotoItem, newStatus: PhotoStatus, classifiedAt: Long) {
         if (photo.status == newStatus) return
 
-        val now = System.currentTimeMillis()
+        val newClassifiedAt = newStatus.toClassifiedAt(classifiedAt)
         writableDatabase.useTransaction {
             val photoValues = ContentValues().apply {
                 put("status", newStatus.name)
-                put("updated_at", now)
+                putNullableLong("classified_at", newClassifiedAt)
+                put("updated_at", classifiedAt)
             }
             update("photos", photoValues, "uri = ?", arrayOf(photo.uri.toString()))
 
@@ -134,7 +142,9 @@ class PhotoDatabaseHelper(context: Context) :
                 put("photo_uri", photo.uri.toString())
                 put("previous_status", photo.status.name)
                 put("new_status", newStatus.name)
-                put("created_at", now)
+                putNullableLong("previous_classified_at", photo.classifiedAt)
+                putNullableLong("new_classified_at", newClassifiedAt)
+                put("created_at", classifiedAt)
                 put("undone", 0)
             }
             insertOrThrow("photo_actions", null, actionValues)
@@ -150,6 +160,7 @@ class PhotoDatabaseHelper(context: Context) :
 
             val photoValues = ContentValues().apply {
                 put("status", action.previousStatus.name)
+                putNullableLong("classified_at", action.previousClassifiedAt)
                 put("updated_at", now)
             }
             update("photos", photoValues, "uri = ?", arrayOf(action.photoUri))
@@ -166,7 +177,14 @@ class PhotoDatabaseHelper(context: Context) :
     private fun SQLiteDatabase.queryLatestUndoableAction(): PhotoAction? {
         query(
             "photo_actions",
-            arrayOf("id", "photo_uri", "previous_status", "new_status"),
+            arrayOf(
+                "id",
+                "photo_uri",
+                "previous_status",
+                "new_status",
+                "previous_classified_at",
+                "new_classified_at"
+            ),
             "undone = 0",
             null,
             null,
@@ -183,6 +201,12 @@ class PhotoDatabaseHelper(context: Context) :
                 ),
                 newStatus = PhotoStatus.valueOf(
                     cursor.getString(cursor.getColumnIndexOrThrow("new_status"))
+                ),
+                previousClassifiedAt = cursor.getNullableLong(
+                    cursor.getColumnIndexOrThrow("previous_classified_at")
+                ),
+                newClassifiedAt = cursor.getNullableLong(
+                    cursor.getColumnIndexOrThrow("new_classified_at")
                 ),
             )
         }
@@ -201,6 +225,22 @@ class PhotoDatabaseHelper(context: Context) :
 
     companion object {
         const val DATABASE_NAME = "photo_organizer.db"
-        private const val DATABASE_VERSION = 1
+        private const val DATABASE_VERSION = 2
     }
+}
+
+private fun PhotoStatus.toClassifiedAt(now: Long): Long? {
+    return if (this == PhotoStatus.UNCLASSIFIED) null else now
+}
+
+private fun ContentValues.putNullableLong(key: String, value: Long?) {
+    if (value == null) {
+        putNull(key)
+    } else {
+        put(key, value)
+    }
+}
+
+private fun android.database.Cursor.getNullableLong(columnIndex: Int): Long? {
+    return if (isNull(columnIndex)) null else getLong(columnIndex)
 }

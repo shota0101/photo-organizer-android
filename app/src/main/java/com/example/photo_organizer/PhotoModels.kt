@@ -15,6 +15,7 @@ data class PhotoItem(
     val size: Long,
     val lastModified: Long,
     val status: PhotoStatus,
+    val classifiedAt: Long?,
 )
 
 data class PhotoAction(
@@ -22,4 +23,6 @@ data class PhotoAction(
     val photoUri: String,
     val previousStatus: PhotoStatus,
     val newStatus: PhotoStatus,
+    val previousClassifiedAt: Long?,
+    val newClassifiedAt: Long?,
 )

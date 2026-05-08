@@ -38,6 +38,7 @@ class PhotoMediaStore(private val context: Context) {
                     size = cursor.getLong(sizeColumn),
                     lastModified = cursor.getLong(modifiedColumn),
                     status = PhotoStatus.UNCLASSIFIED,
+                    classifiedAt = null,
                 )
             }
         }

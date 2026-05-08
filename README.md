@@ -22,6 +22,10 @@ adb shell getprop ro.build.version.sdk
   - `DELETE`
   - `VIEWED`
 - 画像のキーはMediaStore URIを使い、補助情報としてファイル名、サイズ、更新日時を保持する
+- 分類日時は`classified_at`として保持する
+  - `UNCLASSIFIED`の場合は`null`
+  - `FAVORITE`、`DELETE`、`VIEWED`へ分類したタイミングで更新する
+  - 取り消し時は直前の`classified_at`へ戻す
 - 上スワイプしたら表示していた画像の状態を`FAVORITE`に更新して次の未分類画像に移動
 - 下スワイプしたら表示していた画像の状態を`DELETE`に更新して次の未分類画像に移動
 - 左スワイプしたら表示していた画像の状態を`VIEWED`に更新して次の未分類画像に移動

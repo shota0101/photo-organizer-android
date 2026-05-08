@@ -195,11 +195,17 @@ class MainActivity : ComponentActivity() {
     private fun classifyCurrent(status: PhotoStatus) {
         val photo = uiState.currentPhoto ?: return
         lifecycleScope.launch {
+            val classifiedAt = System.currentTimeMillis()
             withContext(Dispatchers.IO) {
-                database.classify(photo, status)
+                database.classify(photo, status, classifiedAt)
             }
+            val newClassifiedAt = status.toClassifiedAt(classifiedAt)
             val updatedPhotos = uiState.photos.map {
-                if (it.uri == photo.uri) it.copy(status = status) else it
+                if (it.uri == photo.uri) {
+                    it.copy(status = status, classifiedAt = newClassifiedAt)
+                } else {
+                    it
+                }
             }
             val nextPhoto = updatedPhotos.nextUnclassifiedPhotoAfter(photo)
 
@@ -231,7 +237,10 @@ class MainActivity : ComponentActivity() {
             } else {
                 val updatedPhotos = uiState.photos.map {
                     if (it.uri.toString() == action.photoUri) {
-                        it.copy(status = action.previousStatus)
+                        it.copy(
+                            status = action.previousStatus,
+                            classifiedAt = action.previousClassifiedAt,
+                        )
                     } else {
                         it
                     }
@@ -528,6 +537,10 @@ private val PhotoStatus.label: String
         PhotoStatus.DELETE -> "DELETE"
         PhotoStatus.VIEWED -> "VIEWED"
     }
+
+private fun PhotoStatus.toClassifiedAt(now: Long): Long? {
+    return if (this == PhotoStatus.UNCLASSIFIED) null else now
+}
 
 private const val SWIPE_THRESHOLD = 120f
 
