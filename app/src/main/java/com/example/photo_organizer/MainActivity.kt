@@ -500,9 +500,9 @@ private fun Offset.toSwipePreview(): SwipePreview? {
     if (distance < 24f) return null
 
     val action = if (kotlin.math.abs(horizontal) > kotlin.math.abs(vertical)) {
-        if (horizontal > 0) SwipeAction.UNDO else SwipeAction.VIEWED
+        if (horizontal > 0) SwipeAction.DELETE else SwipeAction.VIEWED
     } else {
-        if (vertical < 0) SwipeAction.FAVORITE else SwipeAction.DELETE
+        if (vertical < 0) SwipeAction.FAVORITE else SwipeAction.UNDO
     }
 
     return SwipePreview(
