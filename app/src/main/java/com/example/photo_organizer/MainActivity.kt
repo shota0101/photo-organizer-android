@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -49,8 +51,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.example.photo_organizer.ui.theme.PhotoorganizerTheme
@@ -446,9 +450,33 @@ private fun PhotoClassifier(
         contentAlignment = Alignment.Center,
     ) {
         PhotoImage(photo = photo, imageCache = imageCache)
+        if (photo.status == PhotoStatus.FAVORITE) {
+            FavoriteBadge(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(16.dp)
+            )
+        }
         if (swipePreview != null) {
             SwipeLabel(preview = swipePreview)
         }
+    }
+}
+
+@Composable
+private fun FavoriteBadge(modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .size(48.dp)
+            .background(Color.Black.copy(alpha = 0.42f), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = "♥",
+            color = Color.White.copy(alpha = 0.86f),
+            fontSize = 28.sp,
+            fontWeight = FontWeight.Bold,
+        )
     }
 }
 
